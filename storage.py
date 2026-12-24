@@ -37,22 +37,19 @@ TEMP_MAX_PLAUSIBLE_C = 70.0
 #  - parce qu'une caméra hors ligne n'a rien envoyé depuis le relevé précédent.
 #    Blink répète alors sa dernière température, et les 29 °C d'un après-midi
 #    au soleil se prolongeaient toute la nuit sur la courbe.
+# Le relevé précédent n'est cherché, dans l'index, que pour une caméra hors ligne :
+# une fonction de fenêtre (LAG) relirait toute la table à chaque requête.
 _TEMP_MESUREE = f"""
     CASE WHEN temp_c BETWEEN {TEMP_MIN_PLAUSIBLE_C} AND {TEMP_MAX_PLAUSIBLE_C}
-          AND NOT COALESCE(status = 'offline' AND blink_updated_at = signe_precedent, 0)
+          AND (status IS NOT 'offline' OR blink_updated_at IS NULL OR blink_updated_at IS NOT (
+              SELECT precedent.blink_updated_at FROM readings AS precedent
+              WHERE precedent.camera_name = readings.camera_name
+                AND precedent.recorded_at < readings.recorded_at
+              ORDER BY precedent.recorded_at DESC LIMIT 1
+          ))
          THEN temp_c END AS temp_c"""
 _COLONNES = ", ".join(_TEMP_MESUREE if champ == "temp_c" else champ for champ in CHAMPS)
-RELEVES = f"""
-    WITH releves AS (
-        SELECT id, {_COLONNES}
-        FROM (
-            SELECT *, LAG(blink_updated_at) OVER (
-                PARTITION BY camera_name ORDER BY recorded_at
-            ) AS signe_precedent
-            FROM readings
-        )
-    )
-"""
+RELEVES = f"WITH releves AS (SELECT id, {_COLONNES} FROM readings)"
 
 
 def temperature_plausible(temp_c: float | None) -> bool:
@@ -140,30 +137,30 @@ class Storage:
         cette température a été relevée.
         """
         condition = "is_outdoor = 1" if outdoor_only else "1 = 1"
+        derniers: list[dict[str, Any]] = []
         with self._connection() as conn:
-            derniers = self._derniers_par_camera(conn, condition)
-            mesures = self._derniers_par_camera(conn, f"{condition} AND temp_c IS NOT NULL")
-        for nom, releve in derniers.items():
-            mesure = mesures.get(nom, {})
-            releve["temp_c"] = mesure.get("temp_c")
-            releve["temp_f"] = mesure.get("temp_f")
-            releve["temp_local_time"] = mesure.get("local_time")
-        return list(derniers.values())
+            noms = conn.execute(
+                "SELECT DISTINCT camera_name FROM readings ORDER BY camera_name"
+            ).fetchall()
+            for (nom,) in noms:
+                releve = self._dernier_releve(conn, nom, condition)
+                if releve is None:  # caméra écartée par le filtre
+                    continue
+                mesure = self._dernier_releve(conn, nom, f"{condition} AND temp_c IS NOT NULL") or {}
+                releve["temp_c"] = mesure.get("temp_c")
+                releve["temp_f"] = mesure.get("temp_f")
+                releve["temp_local_time"] = mesure.get("local_time")
+                derniers.append(releve)
+        return derniers
 
     @staticmethod
-    def _derniers_par_camera(conn: sqlite3.Connection, condition: str) -> dict[str, dict[str, Any]]:
-        rows = conn.execute(f"""
+    def _dernier_releve(conn: sqlite3.Connection, camera: str, condition: str) -> dict[str, Any] | None:
+        row = conn.execute(f"""
             {RELEVES}
-            SELECT * FROM (
-                SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY camera_name ORDER BY recorded_at DESC
-                ) AS rn
-                FROM releves
-                WHERE {condition}
-            )
-            WHERE rn = 1 ORDER BY camera_name ASC
-        """).fetchall()
-        return {row["camera_name"]: dict(row) for row in rows}
+            SELECT * FROM releves WHERE camera_name = ? AND {condition}
+            ORDER BY recorded_at DESC LIMIT 1
+        """, (camera,)).fetchone()
+        return dict(row) if row else None
 
     def obtenir_historique(
         self,
@@ -250,7 +247,7 @@ class Storage:
             since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=heures)).isoformat()
             query += " WHERE recorded_at >= ?"
             params.append(since)
-        query += " ORDER BY recorded_at DESC"
+        query += " ORDER BY recorded_at DESC, id DESC"
 
         with self._connection() as conn:
             cursor = conn.execute(query, params)

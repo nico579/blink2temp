@@ -5,7 +5,6 @@ import datetime as dt
 import json
 from pathlib import Path
 import tempfile
-import time
 import types
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -457,6 +456,27 @@ class TestReveilCameras(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(reveillees, ["jardin"])
         camera.snap_picture.assert_awaited_once()
+
+    async def test_releve_passif_conserve_si_la_relecture_echoue(self):
+        # Le réseau tombe entre la photo et la relecture de l'écran d'accueil.
+        blink = MagicMock(
+            cameras={"jardin": MagicMock(camera_id="101", snap_picture=AsyncMock())},
+            homescreen={"cameras": [
+                {"name": "jardin", "id": 101, "type": "catalina", "signals": {"temp": 50}},
+            ]},
+            get_homescreen=AsyncMock(side_effect=[None, AttributeError("réseau coupé")]),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Storage(Path(tmp) / "reveil.db")
+            reveils: list[str] = []
+            with self.assertLogs("collector", "WARNING"):
+                releves = await collector.relever_temperatures(
+                    blink, storage=store, reveiller=True, reveils_effectues=reveils
+                )
+            self.assertEqual([r["temp_c"] for r in releves], [10.0])
+            self.assertEqual(len(store.obtenir_historique(heures=None)), 1)
+        # La photo a bien été prise : le délai d'une heure doit courir.
+        self.assertEqual(reveils, ["jardin"])
 
     async def test_reveil_seulement_des_temperatures_inchangees(self):
         class FausseCamera:

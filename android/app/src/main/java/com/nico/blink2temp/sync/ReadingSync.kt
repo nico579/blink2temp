@@ -99,9 +99,13 @@ object ReadingSync {
                     sessions.saveLastWake(now())
                     // Blink publie la température rapportée par la caméra qui
                     // vient de se réveiller dans l'écran d'accueil.
-                    cameras = client.fetchCameras(session)
-                    noms = cameras.map { it.name }.toSet()
-                    selection = selectedCameraNames(noms, enregistree)
+                    try {
+                        cameras = client.fetchCameras(session)
+                        noms = cameras.map { it.name }.toSet()
+                        selection = selectedCameraNames(noms, enregistree)
+                    } catch (_: Exception) {
+                        // Relecture impossible : le relevé passif reste valable.
+                    }
                 }
             }
         }

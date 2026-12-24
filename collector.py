@@ -251,11 +251,16 @@ async def relever_temperatures(
         }
         reveillees = await reveiller_cameras_immobiles(blink, releves, precedentes)
         if reveillees:
-            await blink.get_homescreen()
-            home = getattr(blink, "homescreen", None) or {}
-            releves = _extraire_releves(home, outdoor_only, camera_cible, cameras_ciblees)
+            # Noté avant la relecture : même si elle échoue, la photo a été prise
+            # et le délai d'une heure avant la suivante doit courir.
             if reveils_effectues is not None:
                 reveils_effectues.extend(reveillees)
+            try:
+                await blink.get_homescreen()
+                home = getattr(blink, "homescreen", None) or {}
+                releves = _extraire_releves(home, outdoor_only, camera_cible, cameras_ciblees) or releves
+            except Exception as err:  # noqa: BLE001 - le relevé passif reste valable
+                _LOGGER.warning("Relecture impossible après le réveil, relevé passif conservé : %s", err)
 
     if storage is not None and releves:
         storage.enregistrer_releves(releves)
