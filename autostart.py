@@ -38,12 +38,14 @@ def installer_tache_planifiee(frequence_minutes: int | None = None) -> bool:
         python_exe = _trouver_pythonw()
         commande = f'"{python_exe}" "{SCRIPT_MAIN}" --once'
 
-    if freq < 60:
+    # HOURLY ne connaît que les heures entières : 90 minutes y deviendraient 60.
+    en_minutes = freq % 60 != 0
+    if en_minutes:
         schedule_type = "MINUTE"
         modifier = str(freq)
     else:
         schedule_type = "HOURLY"
-        modifier = str(max(1, freq // 60))
+        modifier = str(freq // 60)
 
     cmd = [
         "schtasks",
@@ -58,7 +60,7 @@ def installer_tache_planifiee(frequence_minutes: int | None = None) -> bool:
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="cp850")
         if res.returncode == 0:
-            unite = f"{freq} minutes" if freq < 60 else f"{modifier} heure(s)"
+            unite = f"{freq} minutes" if en_minutes else f"{modifier} heure(s)"
             print(f"[OK] Tache planifiee Windows '{NOM_TACHE}' creee avec succes.")
             print(f"     La releve s'executera automatiquement toutes les {unite} en arriere-plan.")
             return True

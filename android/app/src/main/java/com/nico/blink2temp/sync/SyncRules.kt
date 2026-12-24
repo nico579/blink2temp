@@ -12,6 +12,13 @@ package com.nico.blink2temp.sync
 fun selectedCameraNames(decouvertes: Set<String>, enregistree: Set<String>?): Set<String> =
     enregistree?.intersect(decouvertes) ?: decouvertes
 
+/**
+ * Sélection à conserver après un relevé. Une caméra momentanément absente (sans
+ * température, par exemple) y reste : elle sera relevée à son retour.
+ */
+fun retainedSelection(decouvertes: Set<String>, enregistree: Set<String>?): Set<String> =
+    enregistree ?: decouvertes
+
 /** Vrai si le dernier relevé est assez récent pour éviter un appel réseau inutile. */
 fun isRecentEnough(dernier: Long?, maintenant: Long, intervalMs: Long): Boolean =
     dernier != null && intervalMs > 0 && maintenant - dernier in 0 until intervalMs

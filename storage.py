@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import csv
 import datetime as dt
+import math
 from pathlib import Path
 import sqlite3
 from typing import Any, Generator
@@ -16,6 +17,51 @@ from typing import Any, Generator
 import paths
 
 DB_FILENAME = "temperatures.db"
+
+CHAMPS = (
+    "recorded_at", "local_time", "camera_name", "camera_id", "camera_type",
+    "model", "is_outdoor", "temp_c", "temp_f", "battery", "battery_level",
+    "wifi_strength", "lfr_signal", "status", "blink_updated_at",
+)
+
+# Hors de cette plage, ce n'est plus une mesure mais un défaut du capteur : une
+# caméra qui redémarre (changement de piles) publie par exemple -98 °F. Les
+# bornes sont larges à dessein, car un boîtier en plein soleil dépasse
+# réellement 40 °C, et une hausse de 20 °C en une heure n'est pas une erreur.
+TEMP_MIN_PLAUSIBLE_C = -40.0
+TEMP_MAX_PLAUSIBLE_C = 70.0
+
+# La table ``readings`` garde tout ce que Blink renvoie. Les lectures passent
+# par ``releves`` : les mêmes lignes, où temp_c est vide si rien n'a été mesuré,
+#  - parce que la valeur sort des bornes ci-dessus ;
+#  - parce qu'une caméra hors ligne n'a rien envoyé depuis le relevé précédent.
+#    Blink répète alors sa dernière température, et les 29 °C d'un après-midi
+#    au soleil se prolongeaient toute la nuit sur la courbe.
+_TEMP_MESUREE = f"""
+    CASE WHEN temp_c BETWEEN {TEMP_MIN_PLAUSIBLE_C} AND {TEMP_MAX_PLAUSIBLE_C}
+          AND NOT COALESCE(status = 'offline' AND blink_updated_at = signe_precedent, 0)
+         THEN temp_c END AS temp_c"""
+_COLONNES = ", ".join(_TEMP_MESUREE if champ == "temp_c" else champ for champ in CHAMPS)
+RELEVES = f"""
+    WITH releves AS (
+        SELECT id, {_COLONNES}
+        FROM (
+            SELECT *, LAG(blink_updated_at) OVER (
+                PARTITION BY camera_name ORDER BY recorded_at
+            ) AS signe_precedent
+            FROM readings
+        )
+    )
+"""
+
+
+def temperature_plausible(temp_c: float | None) -> bool:
+    """Vrai si la valeur est une température que la caméra a pu réellement mesurer."""
+    return (
+        temp_c is not None
+        and math.isfinite(temp_c)
+        and TEMP_MIN_PLAUSIBLE_C <= temp_c <= TEMP_MAX_PLAUSIBLE_C
+    )
 
 
 class Storage:
@@ -74,24 +120,12 @@ class Storage:
         """Enregistre un lot de relevés de caméras dans la base."""
         if not releves:
             return 0
-        insert_query = """
-            INSERT INTO readings (
-                recorded_at, local_time, camera_name, camera_id, camera_type,
-                model, is_outdoor, temp_c, temp_f, battery, battery_level,
-                wifi_strength, lfr_signal, status, blink_updated_at
-            ) VALUES (
-                :recorded_at, :local_time, :camera_name, :camera_id, :camera_type,
-                :model, :is_outdoor, :temp_c, :temp_f, :battery, :battery_level,
-                :wifi_strength, :lfr_signal, :status, :blink_updated_at
-            )
+        insert_query = f"""
+            INSERT INTO readings ({", ".join(CHAMPS)})
+            VALUES ({", ".join(f":{champ}" for champ in CHAMPS)})
         """
-        champs = [
-            "recorded_at", "local_time", "camera_name", "camera_id", "camera_type",
-            "model", "is_outdoor", "temp_c", "temp_f", "battery", "battery_level",
-            "wifi_strength", "lfr_signal", "status", "blink_updated_at",
-        ]
         normalises = [
-            {c: r.get(c, 1 if c == "is_outdoor" else None) for c in champs}
+            {c: r.get(c, 1 if c == "is_outdoor" else None) for c in CHAMPS}
             for r in releves
         ]
         with self._connection() as conn:
@@ -99,21 +133,37 @@ class Storage:
         return len(releves)
 
     def obtenir_dernieres_temperatures(self, outdoor_only: bool = True) -> list[dict[str, Any]]:
-        """Renvoie le relevé le plus récent pour chaque caméra."""
-        filtre = "WHERE is_outdoor = 1" if outdoor_only else ""
-        query = f"""
-            WITH Derniers AS (
+        """Renvoie l'état le plus récent de chaque caméra et sa dernière vraie mesure.
+
+        Les deux ne datent pas toujours du même relevé : une caméra hors ligne
+        depuis hier garde sa température d'hier. ``temp_local_time`` dit quand
+        cette température a été relevée.
+        """
+        condition = "is_outdoor = 1" if outdoor_only else "1 = 1"
+        with self._connection() as conn:
+            derniers = self._derniers_par_camera(conn, condition)
+            mesures = self._derniers_par_camera(conn, f"{condition} AND temp_c IS NOT NULL")
+        for nom, releve in derniers.items():
+            mesure = mesures.get(nom, {})
+            releve["temp_c"] = mesure.get("temp_c")
+            releve["temp_f"] = mesure.get("temp_f")
+            releve["temp_local_time"] = mesure.get("local_time")
+        return list(derniers.values())
+
+    @staticmethod
+    def _derniers_par_camera(conn: sqlite3.Connection, condition: str) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(f"""
+            {RELEVES}
+            SELECT * FROM (
                 SELECT *, ROW_NUMBER() OVER (
                     PARTITION BY camera_name ORDER BY recorded_at DESC
-                ) as rn
-                FROM readings
-                {filtre}
+                ) AS rn
+                FROM releves
+                WHERE {condition}
             )
-            SELECT * FROM Derniers WHERE rn = 1 ORDER BY camera_name ASC
-        """
-        with self._connection() as conn:
-            rows = conn.execute(query).fetchall()
-            return [dict(r) for r in rows]
+            WHERE rn = 1 ORDER BY camera_name ASC
+        """).fetchall()
+        return {row["camera_name"]: dict(row) for row in rows}
 
     def obtenir_historique(
         self,
@@ -124,7 +174,10 @@ class Storage:
         outdoor_only: bool = True,
         limite: int = 20000,
     ) -> list[dict[str, Any]]:
-        """Renvoie les relevés sur la période demandée."""
+        """Renvoie les relevés sur la période demandée, du plus ancien au plus récent.
+
+        Au-delà de ``limite``, ce sont les relevés les plus récents qui restent.
+        """
         conditions: list[str] = []
         params: list[Any] = []
 
@@ -148,15 +201,16 @@ class Storage:
 
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         query = f"""
-            SELECT * FROM readings
+            {RELEVES}
+            SELECT * FROM releves
             {where_clause}
-            ORDER BY recorded_at ASC
+            ORDER BY recorded_at DESC, id DESC
             LIMIT ?
         """
         params.append(limite)
         with self._connection() as conn:
             rows = conn.execute(query, params).fetchall()
-            return [dict(r) for r in rows]
+            return [dict(r) for r in reversed(rows)]
 
     def obtenir_statistiques(
         self,
@@ -167,6 +221,7 @@ class Storage:
         since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=heures)).isoformat()
         filtre = "AND is_outdoor = 1" if outdoor_only else ""
         query = f"""
+            {RELEVES}
             SELECT 
                 camera_name,
                 model,
@@ -175,7 +230,7 @@ class Storage:
                 ROUND(AVG(temp_c), 1) as avg_temp_c,
                 COUNT(temp_c) as count,
                 MAX(recorded_at) as last_seen
-            FROM readings
+            FROM releves
             WHERE recorded_at >= ? AND temp_c IS NOT NULL {filtre}
             GROUP BY camera_name
             ORDER BY camera_name ASC
@@ -189,7 +244,7 @@ class Storage:
         chemin = Path(chemin)
         chemin.parent.mkdir(parents=True, exist_ok=True)
 
-        query = "SELECT * FROM readings"
+        query = f"{RELEVES} SELECT * FROM releves"
         params: list[Any] = []
         if heures is not None:
             since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=heures)).isoformat()
@@ -213,6 +268,8 @@ class Storage:
     def reinitialiser_base(self) -> int:
         """Supprime tous les relevés de la base de données et optimise l'espace."""
         with self._connection() as conn:
-            cur = conn.execute("DELETE FROM readings")
+            supprimes = conn.execute("DELETE FROM readings").rowcount
+            # SQLite refuse VACUUM tant que la transaction du DELETE est ouverte.
+            conn.commit()
             conn.execute("VACUUM")
-            return cur.rowcount
+            return supprimes

@@ -9,6 +9,9 @@ import java.io.File
  *
  * Le fichier est purgé à chaque écriture : mesures de plus de 30 jours
  * supprimées puis plafond de 5000 entrées (les plus récentes conservées).
+ *
+ * Il garde ce que Blink a renvoyé ; les lectures, elles, sont débarrassées des
+ * températures que la caméra n'a pas mesurées ([clearUnmeasuredTemperatures]).
  */
 class MeasurementStore(
     private val file: File,
@@ -26,13 +29,13 @@ class MeasurementStore(
 
     private val lock = FICHIER_VERROU
 
-    fun load(): List<Reading> = synchronized(lock) { readFile() }
+    fun load(): List<Reading> = synchronized(lock) { readFile().clearUnmeasuredTemperatures() }
 
     /** Ajoute des mesures, purge l'historique et renvoie l'historique à jour. */
     fun addAll(readings: List<Reading>): List<Reading> = synchronized(lock) {
         val historique = prune(readFile() + readings)
         writeFile(historique)
-        historique
+        historique.clearUnmeasuredTemperatures()
     }
 
     fun clear() = synchronized(lock) {
@@ -43,6 +46,7 @@ class MeasurementStore(
     /** Min / moyenne / max par caméra pour les mesures postérieures à [since]. */
     fun stats(since: Long): Map<String, CameraStats> = synchronized(lock) {
         readFile()
+            .clearUnmeasuredTemperatures()
             .asSequence()
             .filter { it.timestamp >= since && it.tempC != null }
             .groupBy { it.cameraName }
@@ -131,7 +135,8 @@ class MeasurementStore(
             wifi = (objet.opt("wifi") as? Number)?.toInt(),
             lfr = (objet.opt("lfr") as? Number)?.toInt(),
             status = objet.optString("status"),
-            blinkUpdatedAt = objet.optString("blink_updated_at").takeIf { it.isNotBlank() },
+            // Android rend la chaîne « null » pour une valeur JSON nulle.
+            blinkUpdatedAt = objet.optString("blink_updated_at").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import threading
 import time
 from typing import Any
 
@@ -16,13 +17,17 @@ from blinkpy.blinkpy import Blink
 
 import blink_auth
 import config
-from storage import Storage
+from storage import Storage, temperature_plausible
 
 _LOGGER = logging.getLogger(__name__)
 
 # Deux températures distantes de moins de 0,05 °C sont considérées identiques :
 # c'est le bruit d'arrondi de Blink, pas une évolution réelle.
 TOLERANCE_REVEIL_C = 0.05
+
+# La boucle planifiée et le bouton « Relever maintenant » tournent dans deux
+# fils : sans verrou commun, ils peuvent rafraîchir le même jeton Blink.
+VERROU_RELEVE = threading.Lock()
 
 # Un réveil automatique consomme la pile : on l'espace d'au moins une heure.
 DELAI_REVEIL_MINUTES = 60
@@ -147,6 +152,10 @@ def _extraire_releves(
             raw_temp = signals.get("temp")
             temp_c = convertir_fahrenheit_en_celsius(raw_temp)
             temp_f = float(raw_temp) if raw_temp is not None else None
+            if temp_c is not None and not temperature_plausible(temp_c):
+                # temp_f conserve la valeur brute, pour pouvoir diagnostiquer.
+                _LOGGER.warning("Température aberrante ignorée pour %s : %s °F", nom, raw_temp)
+                temp_c = None
 
             cam_id = str(app.get("id") or app.get("device_id") or app.get("camera_id") or "")
             code_type = str(app.get("type") or "")
@@ -188,12 +197,17 @@ async def reveiller_cameras_immobiles(
     if not hasattr(cameras, "get"):
         return []
 
+    # Le nom ne suffit pas : Blink conserve les espaces finales (« jardin »
+    # suivi d'une espace) que nos relevés retirent. L'identifiant est fiable.
+    par_id = {str(c.camera_id): c for c in cameras.values()
+              if getattr(c, "camera_id", None)}
+
     reveillees: list[str] = []
     for releve in releves:
         nom = releve["camera_name"]
         if not temperature_inchangee(releve.get("temp_c"), precedentes.get(nom)):
             continue
-        camera = cameras.get(nom)
+        camera = par_id.get(str(releve.get("camera_id") or "")) or cameras.get(nom)
         if camera is None:
             _LOGGER.warning("Réveil ignoré : caméra %s introuvable côté blinkpy", nom)
             continue

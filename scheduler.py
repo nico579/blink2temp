@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import logging.handlers
 from pathlib import Path
 import signal
 import time
@@ -24,12 +25,16 @@ LOG_PATH = paths.dossier_donnees() / "blink2temp.log"
 def configurer_journal():
     """Initialise le fichier de journalisation blink2temp.log."""
     logging.basicConfig(
-        filename=str(LOG_PATH),
+        handlers=[logging.handlers.RotatingFileHandler(
+            LOG_PATH, maxBytes=1_000_000, backupCount=1, encoding="utf-8", delay=True,
+        )],
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
-        encoding="utf-8",
     )
+    # En INFO, blinkpy recopie la description des réseaux à chaque relève :
+    # une trentaine de lignes par heure, sans intérêt pour le diagnostic.
+    logging.getLogger("blinkpy").setLevel(logging.WARNING)
 
 
 def journal(message: str, niveau: str = "info"):
@@ -93,18 +98,27 @@ def calculer_attente_prochaine_heure(aligner_heure: bool = True, intervalle_minu
 
 def boucle_horaire(
     action: Callable[[], Any],
-    intervalle_minutes: int = 60,
-    aligner_heure: bool = True,
+    intervalle_minutes: int | None = None,
+    aligner_heure: bool | None = None,
     executer_au_demarrage: bool = True,
 ) -> int:
-    """Exécute `action` en boucle continue selon la fréquence définie."""
+    """Exécute `action` en boucle continue selon la fréquence définie.
+
+    Une valeur donnée en argument l'emporte pour toute la session. ``None``
+    laisse la main à config.json, relu à chaque tour.
+    """
     configurer_journal()
     _intercepter_signaux()
 
-    cfg = config.charger_config()
-    cadence = intervalle_minutes or cfg.get("frequence_minutes", 60)
+    def reglages() -> tuple[int, bool]:
+        cfg = config.charger_config()
+        return (
+            intervalle_minutes or cfg["frequence_minutes"],
+            bool(cfg["aligner_heure"]) if aligner_heure is None else aligner_heure,
+        )
 
-    journal(f"Démarrage de la boucle de relève (cadence: {cadence} min, aligné: {aligner_heure})")
+    cadence, aligner = reglages()
+    journal(f"Démarrage de la boucle de relève (cadence: {cadence} min, aligné: {aligner})")
     print(f"[*] Surveillance des températures démarrée (fréquence : tous les {cadence} min)")
 
     if executer_au_demarrage and not arret_demande():
@@ -117,11 +131,9 @@ def boucle_horaire(
 
     while not arret_demande():
         # Relit la configuration à chaque cycle pour prise en compte à chaud
-        cfg = config.charger_config()
-        cadence_active = cfg.get("frequence_minutes", cadence)
-        aligner_actif = cfg.get("aligner_heure", aligner_heure)
+        cadence, aligner = reglages()
 
-        secondes_attente = calculer_attente_prochaine_heure(aligner_actif, cadence_active)
+        secondes_attente = calculer_attente_prochaine_heure(aligner, cadence)
         prochain_moment = dt.datetime.now() + dt.timedelta(seconds=secondes_attente)
         print(f"[*] Prochain relevé prévu à {prochain_moment.strftime('%H:%M:%S')} (dans {int(secondes_attente // 60)} min)")
         journal(f"Attente de {int(secondes_attente)}s jusqu'au prochain relevé à {prochain_moment.strftime('%H:%M:%S')}")

@@ -30,6 +30,7 @@ moyenne et le maximum de la période.
    - Filtre automatiquement les modèles extérieurs (`catalina` pour Blink Outdoor Gen 3, `sedona` pour Blink Outdoor 4, `canary`/`xt2`/`xt`).
    - Exclut les caméras intérieures (ex: Blink Mini / `owl` qui n'ont pas de capteur de température extérieure).
    - Convertit automatiquement les valeurs brutes Fahrenheit en Celsius avec précision à 0.1 °C.
+   - **Écarte les valeurs aberrantes** des cartes, de la courbe, des statistiques et du CSV. Il y en a deux sortes : les valeurs impossibles, hors de la plage -40 °C à 70 °C (une caméra publie par exemple -98 °F pendant un changement de piles), et celles que Blink répète tant qu'une caméra est hors ligne (les 29 °C d'un après-midi au soleil se prolongeaient ainsi toute la nuit). La base garde les valeurs brutes, et la courbe s'interrompt après six heures sans mesure au lieu de tirer un trait. Les pointes dues au soleil sur le boîtier restent affichées : ce sont de vraies mesures.
 
 3. **Historique & Base de données SQLite** :
    - Stockage persistant dans `temperatures.db`.
@@ -204,12 +205,14 @@ jardin          Blink Outdoor        12.8 °C (55°F)   En ligne     ok
 
 #### Lancer la surveillance horaire en continu
 ```powershell
-python blink2temp.py --loop 60
+python blink2temp.py --loop
 ```
+
+Sans valeur, `--loop` suit la fréquence de `config.json` ; `--loop 15` ou `-f 15` l'emporte pour la session.
 
 #### Lancer avec le tableau de bord Web (http://localhost:8770)
 ```powershell
-python blink2temp.py --loop 60 --web
+python blink2temp.py --loop --web
 ```
 Ouvrez votre navigateur sur **http://localhost:8770** pour suivre l'évolution des températures.
 

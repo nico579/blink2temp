@@ -26,6 +26,7 @@ if sys.platform == "win32":
         pass
 
 import autostart  # noqa: E402
+import blink_auth  # noqa: E402
 import collector  # noqa: E402
 import config  # noqa: E402
 import scheduler  # noqa: E402
@@ -103,6 +104,16 @@ def afficher_historique(storage: Storage, heures: int = 24):
     print("-" * 65)
 
 
+def premiere_connexion() -> bool:
+    """Vrai sans session Blink, avec quelqu'un devant la console pour en ouvrir une.
+
+    Dès qu'une session existe, on ne demande plus rien : une panne réseau en
+    pleine nuit ne doit pas arrêter la boucle sur une question.
+    """
+    session, _ = blink_auth.load_saved_session()
+    return session is None and sys.stdin is not None and sys.stdin.isatty()
+
+
 def executer_releve(
     storage: Storage,
     outdoor_only: bool = True,
@@ -112,11 +123,12 @@ def executer_releve(
 ) -> list[dict]:
     """Exécute un relevé complet et le sauvegarde en base."""
     reveils: list[str] = []
-    releves = asyncio.run(collector.relever_une_fois(
-        storage=storage, outdoor_only=outdoor_only, camera_cible=camera_cible,
-        interactive=False, reveiller=reveiller, forcer_reveil=forcer_reveil,
-        reveils_effectues=reveils,
-    ))
+    with collector.VERROU_RELEVE:
+        releves = asyncio.run(collector.relever_une_fois(
+            storage=storage, outdoor_only=outdoor_only, camera_cible=camera_cible,
+            interactive=premiere_connexion(), reveiller=reveiller, forcer_reveil=forcer_reveil,
+            reveils_effectues=reveils,
+        ))
     if reveils:
         print(f"[i] Caméra(s) réveillée(s) car température inchangée : {', '.join(reveils)}")
     return releves
@@ -132,7 +144,7 @@ def parse_args() -> argparse.Namespace:
         help="Effectue un seul relevé immédiatement puis quitte (idéal pour tâche planifiée).",
     )
     parser.add_argument(
-        "--loop", type=int, nargs="?", const=60, default=None, metavar="MINUTES",
+        "--loop", type=int, nargs="?", const=0, default=None, metavar="MINUTES",
         help="Exécute la relève en boucle (défaut : fréquence configurée dans config.json).",
     )
     parser.add_argument(
@@ -273,10 +285,16 @@ def main() -> int:
     # Si le serveur web est demandé
     if args.serve_web:
         print(f"[*] Démarrage du tableau de bord web sur http://localhost:{args.port}")
-        web.demarrer_serveur_web(storage, port=args.port, daemon=True)
+        try:
+            web.demarrer_serveur_web(storage, port=args.port, daemon=True)
+        except OSError as err:
+            print(f"[!] Port {args.port} occupé, Blink2Temp tourne sans doute déjà : {err}", file=sys.stderr)
+            return 1
 
     # Mode 1 : Un seul passage demandé (--once)
     if args.once:
+        # La tâche planifiée tourne sans console : le journal est sa seule trace.
+        scheduler.configurer_journal()
         cible_desc = f" ({args.camera})" if args.camera else ""
         print(f"[{dt.datetime.now().strftime('%H:%M:%S')}] Relève des caméras extérieures{cible_desc} en cours...")
         try:
@@ -286,14 +304,14 @@ def main() -> int:
             )
             afficher_tableau_releves(releves)
             print(f"[✓] Relevé terminé : {len(releves)} caméra(s) enregistrée(s).")
+            scheduler.journal(f"Relevé unique terminé : {len(releves)} caméra(s) enregistrée(s)")
             return 0
         except Exception as err:
             print(f"[!] Échec du relevé : {err}", file=sys.stderr)
+            scheduler.journal(f"Échec du relevé unique : {err}", "error")
             return 1
 
     # Mode 2 : Boucle de relève périodique
-    aligner = not args.no_align
-
     def action_tour():
         releves = executer_releve(
             storage, outdoor_only=args.outdoor_only, camera_cible=args.camera,
@@ -304,8 +322,8 @@ def main() -> int:
 
     return scheduler.boucle_horaire(
         action=action_tour,
-        intervalle_minutes=cadence,
-        aligner_heure=aligner,
+        intervalle_minutes=args.frequence or args.loop or None,
+        aligner_heure=False if args.no_align else None,
         executer_au_demarrage=True,
     )
 

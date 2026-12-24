@@ -48,6 +48,9 @@ CACHE_FICHIER = "maj.json"
 JOURNAL_MAJ = "maj.log"
 
 FRAICHEUR_S = 6 * 3600
+# Hors ligne ou API limitée : la page interroge l'état chaque seconde, il ne
+# faut pas que chacune de ces questions relance un appel à GitHub.
+DELAI_APRES_ECHEC_S = 10 * 60
 MAX_JSON_BYTES = 1024 * 1024
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 300 * 1024 * 1024
@@ -630,6 +633,7 @@ class _Gestionnaire:
         self._cache = _lire_cache()
         self._fil_verification: Optional[threading.Thread] = None
         self._fil_installation: Optional[threading.Thread] = None
+        self._prochain_essai = 0.0  # horloge monotone
         self.etape = "inactif"
         self.message = ""
         self.progression = 0.0
@@ -678,6 +682,9 @@ class _Gestionnaire:
             age = time.time() - float(self._cache.get("verifie") or 0)
             if not force and self._cache and 0 <= age < FRAICHEUR_S:
                 return
+            if not force and time.monotonic() < self._prochain_essai:
+                return
+            self._prochain_essai = time.monotonic() + DELAI_APRES_ECHEC_S
             self.etape = "verification"
             self.message = "Recherche d'une nouvelle version…"
             self.erreur = ""
@@ -691,9 +698,13 @@ class _Gestionnaire:
         try:
             cache = verifier_release(force=force)
             with self._verrou:
+                # Une demande explicite mérite une réponse honnête : sans
+                # nouvelle date de vérification, GitHub n'a pas répondu.
+                echec = force and cache.get("verifie") == self._cache.get("verifie")
                 if cache:
                     self._cache = cache
-                self.etape = "inactif"
+                self.etape = "erreur" if echec else "inactif"
+                self.erreur = "GitHub ne répond pas. Réessayez plus tard." if echec else ""
                 self.message = ""
         except Exception as err:  # la vérification ne doit jamais tuer le serveur
             with self._verrou:

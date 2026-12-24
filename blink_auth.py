@@ -113,10 +113,14 @@ async def prompt_2fa_code(attempt: int) -> str:
     return input("Code de vérification Blink (reçu par email/SMS) : ").strip()
 
 
-async def finish_login(blink: Blink, ask_code=None) -> bool:
+async def finish_login(blink: Blink, ask_code=None, interactive: bool = True) -> bool:
     try:
         connected = await blink.start()
     except BlinkTwoFARequiredError:
+        if not interactive:
+            # Personne pour saisir le code : attendre bloquerait la relève.
+            print("Blink demande un code de vérification : connexion manuelle nécessaire.")
+            return False
         ask_code = ask_code or prompt_2fa_code
         print("\nUn code de vérification Blink vient d'être envoyé.")
         for attempt in range(3):
@@ -160,7 +164,7 @@ async def connect(session: ClientSession, interactive: bool = True) -> Blink | N
     if saved:
         print(f"Connexion via la session enregistrée ({path.name})...")
         blink = make_blink(session, saved, path)
-        if await finish_login(blink, ask_code=prompt_2fa_code if interactive else None):
+        if await finish_login(blink, interactive=interactive):
             save_session(blink, path)
             return blink
         print("La session enregistrée a expiré ou n'est plus valide.")

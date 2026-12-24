@@ -12,6 +12,7 @@ import asyncio
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -638,7 +639,14 @@ HTML_PAGE = """<!DOCTYPE html>
             return UTILISE_FAHRENHEIT ? tempC * 9 / 5 + 32 : tempC;
         }
 
+        // Les noms de caméras viennent du compte Blink : ils peuvent contenir
+        // une apostrophe ou un « < » et ne doivent jamais être lus comme du HTML.
+        function echapper(texte) {
+            return String(texte).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+        }
+
         let donneesBrutes = [];
+        let signatureHistorique = null;
         let seriesParCamera = {};
         let cameraVisibilite = {};
         let cameraCouleurs = {};
@@ -719,6 +727,10 @@ HTML_PAGE = """<!DOCTYPE html>
         const padRight = 30;
         const padTop = 25;
         const padBottom = 38;
+
+        // Au-delà de six heures sans mesure (caméra hors ligne, application
+        // arrêtée), un trait entre les deux bords inventerait des températures.
+        const SILENCE_MAX_MS = 6 * 3600 * 1000;
 
         function afficherToast(message) {
             const t = document.getElementById("toast");
@@ -826,6 +838,8 @@ HTML_PAGE = """<!DOCTYPE html>
                         await new Promise(r => setTimeout(r, 500));
                         const courant = await recupererEtatMaj();
                         appliquerEtatMaj(courant);
+                        // L'échec vient d'être affiché : ne pas annoncer « à jour ».
+                        if (courant.etape === "erreur") return;
                         if (courant.etape !== "verification") break;
                     }
                 } catch (err) {
@@ -868,7 +882,8 @@ HTML_PAGE = """<!DOCTYPE html>
                 await new Promise(r => setTimeout(r, 1000));
                 try {
                     const res = await fetch("/api/maj", { cache: "no-store" });
-                    if (res.ok) {
+                    // Tant qu'il n'est pas arrêté, l'ancien serveur répond encore.
+                    if (res.ok && (await res.json()).etape !== "redemarrage") {
                         location.reload();
                         return;
                     }
@@ -889,9 +904,13 @@ HTML_PAGE = """<!DOCTYPE html>
                 cameraVisibiliteServeur = await resVisibilite.json() || {};
                 afficherCartes(cartes);
 
+                // L'historique complet n'est retéléchargé que si une mesure est arrivée.
+                const signature = cartes.map(c => `${c.camera_name}@${c.recorded_at}`).join("|");
+                if (vueInitialisee && signature === signatureHistorique) return;
+
                 // À l'ouverture : tout l'historique, avec la courbe entière visible.
                 // Ensuite : on conserve seulement le zoom en cours.
-                await chargerHistorique(!vueInitialisee);
+                if (await chargerHistorique(!vueInitialisee)) signatureHistorique = signature;
             } catch (err) {
                 console.error("Erreur de chargement initial:", err);
             }
@@ -925,8 +944,8 @@ HTML_PAGE = """<!DOCTYPE html>
                     <div class="camera-card">
                         <div class="card-header">
                             <div>
-                                <div class="camera-name">${c.camera_name}</div>
-                                <div class="camera-model">${c.model || "Blink Outdoor"}</div>
+                                <div class="camera-name">${echapper(c.camera_name)}</div>
+                                <div class="camera-model">${echapper(c.model || "Blink Outdoor")}</div>
                             </div>
                             <span class="badge badge-gray">Outdoor</span>
                         </div>
@@ -939,8 +958,8 @@ HTML_PAGE = """<!DOCTYPE html>
                             ${c.wifi_strength ? `<span class="badge badge-gray">📶 Wi-Fi ${c.wifi_strength}</span>` : ""}
                         </div>
                         <div class="card-footer">
-                            <span>Dernier relevé : ${c.local_time.split(" ")[1]}</span>
-                            <span>Date : ${c.local_time.split(" ")[0]}</span>
+                            <span>Mesure relevée à ${c.temp_local_time.split(" ")[1]}</span>
+                            <span>Date : ${c.temp_local_time.split(" ")[0]}</span>
                         </div>
                     </div>
                 `;
@@ -960,10 +979,11 @@ HTML_PAGE = """<!DOCTYPE html>
                     dessinerGraphique();
                     dessinerFriseChronologique();
                 }
-                mettreAJourStats();
                 vueInitialisee = true;
+                return true;
             } catch (err) {
                 console.error("Échec du chargement de l'historique:", err);
+                return false;
             }
         }
 
@@ -983,6 +1003,7 @@ HTML_PAGE = """<!DOCTYPE html>
                     time: timeMs,
                     temp: versUnite(d.temp_c),
                     localTime: d.local_time,
+                    modele: d.model || "Blink Outdoor",
                 });
             });
 
@@ -1017,9 +1038,9 @@ HTML_PAGE = """<!DOCTYPE html>
                 const active = cameraVisibilite[nom];
                 return `
                     <label class="legend-pill ${active ? '' : 'disabled'}" title="Cocher/décocher pour afficher ou masquer la courbe">
-                        <input type="checkbox" ${active ? 'checked' : ''} onclick="basculerCamera('${nom}')">
+                        <input type="checkbox" ${active ? 'checked' : ''} data-camera="${echapper(nom)}" onchange="basculerCamera(this.dataset.camera)">
                         <div class="legend-indicator" style="background:${couleur};"></div>
-                        <span>${nom}</span>
+                        <span>${echapper(nom)}</span>
                     </label>
                 `;
             }).join("");
@@ -1051,7 +1072,6 @@ HTML_PAGE = """<!DOCTYPE html>
                 cameraVisibilite[nom] = visible;
             });
             genererLegende();
-            mettreAJourStats();
             reinitialiserZoom();
             sauvegarderVisibilite();
         }
@@ -1114,6 +1134,7 @@ HTML_PAGE = """<!DOCTYPE html>
             }
 
             el.innerHTML = `📅 Axe des dates : <strong>${str1}</strong> ➔ <strong>${str2}</strong> (${spanTxt})`;
+            mettreAJourStats();
         }
 
         function redimensionnerCanvas() {
@@ -1280,27 +1301,33 @@ HTML_PAGE = """<!DOCTYPE html>
 
                 if (pointsVisibles.length === 0) return;
 
-                // Ligne
+                // Ligne, limitée à la zone de tracé : un segment qui sort de la
+                // fenêtre ne doit pas barrer les libellés des axes.
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(padLeft, padTop, plotW, plotH);
+                ctx.clip();
                 ctx.beginPath();
                 ctx.strokeStyle = couleur;
                 ctx.lineWidth = 2.5;
                 ctx.lineJoin = "round";
                 ctx.lineCap = "round";
 
-                let started = false;
+                let precedent = null;
                 pointsVisibles.forEach(pt => {
-                    if (!started) {
+                    if (!precedent || pt.data.time - precedent.data.time > SILENCE_MAX_MS) {
                         ctx.moveTo(pt.x, pt.y);
-                        started = true;
                     } else {
                         ctx.lineTo(pt.x, pt.y);
                     }
+                    precedent = pt;
                 });
                 ctx.stroke();
+                ctx.restore();
 
                 // Points individuels
                 pointsVisibles.forEach(pt => {
-                    if (pt.x >= padLeft - 10 && pt.x <= width - padRight + 10) {
+                    if (pt.x >= padLeft - 0.5 && pt.x <= width - padRight + 0.5) {
                         ctx.beginPath();
                         ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
                         ctx.fillStyle = couleur;
@@ -1487,6 +1514,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 dessinerFriseChronologique();
             } else {
                 // Survol souris
+                const survolAvant = hoverPixelX !== null;
                 const estSurAxeDates = (mouseY >= rect.height - padBottom && mouseY <= rect.height);
                 chartWrapper.style.cursor = estSurAxeDates ? "ew-resize" : "grab";
 
@@ -1500,7 +1528,8 @@ HTML_PAGE = """<!DOCTYPE html>
                     hoverPixelY = null;
                     tooltip.style.display = "none";
                 }
-                dessinerGraphique();
+                // Souris hors du graphique : rien n'a changé, rien à redessiner.
+                if (survolAvant || hoverPixelX !== null) dessinerGraphique();
             }
         });
 
@@ -1602,7 +1631,9 @@ HTML_PAGE = """<!DOCTYPE html>
                     }
                 });
 
-                if (ptProche) {
+                // Même portée (40 px) que les points mis en valeur : au-delà, la
+                // mesure est d'un autre moment que celui survolé.
+                if (ptProche && (minDist / spanT) * plotW <= 40) {
                     dateTexte = ptProche.localTime;
                     lignes.push({
                         nom: nom,
@@ -1623,7 +1654,7 @@ HTML_PAGE = """<!DOCTYPE html>
                     <div class="tooltip-row">
                         <span class="tooltip-camera-name">
                             <span class="tooltip-dot" style="background:${l.couleur};"></span>
-                            ${l.nom}
+                            ${echapper(l.nom)}
                         </span>
                         <strong>${l.temp.toFixed(1)} ${UNITE_TEMP}</strong>
                     </div>
@@ -1660,7 +1691,9 @@ HTML_PAGE = """<!DOCTYPE html>
             tbody.innerHTML = noms.map(nom => {
                 if (!cameraVisibilite[nom]) return "";
                 const pts = seriesParCamera[nom];
-                const vals = pts.map(p => p.temp);
+                const vals = pts
+                    .filter(p => p.time >= tempsMinVue && p.time <= tempsMaxVue)
+                    .map(p => p.temp);
                 if (vals.length === 0) return "";
 
                 const min = Math.min(...vals).toFixed(1);
@@ -1671,16 +1704,16 @@ HTML_PAGE = """<!DOCTYPE html>
                     <tr>
                         <td>
                             <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${cameraCouleurs[nom]}; margin-right:6px;"></span>
-                            <strong>${nom}</strong>
+                            <strong>${echapper(nom)}</strong>
                         </td>
-                        <td>Blink Outdoor</td>
+                        <td>${echapper(pts[pts.length - 1].modele)}</td>
                         <td style="color:var(--primary); font-weight:600;">${min} ${UNITE_TEMP}</td>
                         <td style="color:#ffffff; font-weight:600;">${avg} ${UNITE_TEMP}</td>
                         <td style="color:var(--accent-orange); font-weight:600;">${max} ${UNITE_TEMP}</td>
                         <td>${vals.length}</td>
                     </tr>
                 `;
-            }).join("");
+            }).join("") || "<tr><td colspan='6' style='color:var(--text-muted);'>Aucune mesure sur la période affichée.</td></tr>";
         }
 
         async function declencherReleve() {
@@ -1734,7 +1767,6 @@ HTML_PAGE = """<!DOCTYPE html>
 
 class DashboardHandler(BaseHTTPRequestHandler):
     storage: Storage
-    lock: threading.Lock
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -1785,7 +1817,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if chemin == "/api/stats":
-            heures = int(query.get("hours", ["24"])[0])
+            raw_h = query.get("hours", ["24"])[0]
+            heures = int(raw_h) if raw_h.isdecimal() else 24
             data = self.storage.obtenir_statistiques(heures=heures, outdoor_only=True)
             self._repondre_json(data)
             return
@@ -1882,7 +1915,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 cfg = config.charger_config()
                 reveils: list[str] = []
                 # Exécution synchrone protégée par verrou
-                with self.lock:
+                with collector.VERROU_RELEVE:
                     releves = asyncio.run(collector.relever_une_fois(
                         storage=self.storage, outdoor_only=True, interactive=False,
                         cameras_ciblees=cameras_json,
@@ -1910,14 +1943,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
 
+class ServeurTableauDeBord(ThreadingHTTPServer):
+    # Sous Windows, SO_REUSEADDR (actif par défaut dans http.server) laisse deux
+    # programmes écouter le même port : une seconde fenêtre Blink2Temp démarrait
+    # sans erreur et doublait les relevés.
+    allow_reuse_address = os.name != "nt"
+
+
 def demarrer_serveur_web(storage: Storage, port: int = 8770, daemon: bool = True) -> ThreadingHTTPServer:
     """Démarre le serveur HTTP du tableau de bord dans un thread d'arrière-plan."""
-    lock = threading.Lock()
-
     class HandlerAvecDep(DashboardHandler):
         def __init__(self, *args, **kwargs):
             self.storage = storage
-            self.lock = lock
             super().__init__(*args, **kwargs)
 
     serveur = None
@@ -1926,7 +1963,7 @@ def demarrer_serveur_web(storage: Storage, port: int = 8770, daemon: bool = True
     # vient de rendre le port : quelques secondes de patience suffisent.
     for _ in range(30):
         try:
-            serveur = ThreadingHTTPServer(("0.0.0.0", port), HandlerAvecDep)
+            serveur = ServeurTableauDeBord(("0.0.0.0", port), HandlerAvecDep)
             break
         except OSError as err:
             derniere_erreur = err

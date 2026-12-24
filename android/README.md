@@ -17,6 +17,11 @@ Version : **0.1.4** (`VERSION`), `versionCode` 5.
   d'accueil sont listées avec une case à cocher. Seules les caméras cochées
   sont relevées, enregistrées et affichées. La sélection est persistée et
   « Tout / Rien » permet de la modifier rapidement.
+- **Valeurs aberrantes écartées** : hors de la plage -40 °C à 70 °C, ou répétées
+  par Blink pendant que la caméra est hors ligne, les températures n'entrent ni
+  dans la courbe ni dans les statistiques, et la courbe s'interrompt après six
+  heures sans mesure. La carte garde la dernière vraie
+  mesure, avec son heure.
 - **Caméras sans température masquées** : seules les caméras qui remontent une
   température sont listées, relevées et enregistrées.
 - **Relevé passif** : lecture de `GET /api/v3/accounts/{id}/homescreen`, sans

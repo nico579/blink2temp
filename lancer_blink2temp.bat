@@ -29,11 +29,11 @@ if "%choix%"=="7" goto fin
 
 :option1
 start http://localhost:8770
-python blink2temp.py --loop 60 --web
+python blink2temp.py --loop --web
 goto pause_fin
 
 :option2
-python blink2temp.py --loop 60
+python blink2temp.py --loop
 goto pause_fin
 
 :option3

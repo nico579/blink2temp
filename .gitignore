@@ -10,7 +10,7 @@ venv/
 # Données locales et secrets
 config.json
 blink_auth.json
-blink2temp.log
+blink2temp.log*
 temperatures.db
 *.db-journal
 *.db-wal

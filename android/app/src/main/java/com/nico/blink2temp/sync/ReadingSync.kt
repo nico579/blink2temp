@@ -55,6 +55,7 @@ object ReadingSync {
         // Dernière température connue par caméra, pour ne réveiller que celles
         // dont la lecture passive n'a pas bougé.
         val dernieresTemperatures = historiqueActuel
+            .filter { it.tempC != null }
             .groupBy { it.cameraName }
             .mapValues { (_, mesures) -> mesures.maxByOrNull { it.timestamp }?.tempC }
 
@@ -110,12 +111,13 @@ object ReadingSync {
             .filter { it.name in selection }
             .map { it.toReading(horodatage) }
         val historique = store.addAll(nouvelles)
-        if (enregistree != selection) sessions.saveSelection(selection)
+        val conservee = retainedSelection(noms, enregistree)
+        if (enregistree == null && conservee.isNotEmpty()) sessions.saveSelection(conservee)
 
         SyncResult(
             session = session,
             cameras = cameras,
-            selection = selection,
+            selection = conservee,
             readings = historique,
             timestamp = horodatage,
             wakeFailures = echecs,

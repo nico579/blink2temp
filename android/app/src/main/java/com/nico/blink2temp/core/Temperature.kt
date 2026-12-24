@@ -35,6 +35,18 @@ object Temperature {
         return round1((fahrenheit - 32.0) * 5.0 / 9.0)
     }
 
+    /**
+     * Bornes de vraisemblance, identiques à celles de storage.py. Une caméra
+     * qui redémarre (changement de piles) publie par exemple -98 °F. La plage
+     * reste large : un boîtier en plein soleil dépasse réellement 40 °C.
+     */
+    const val MIN_PLAUSIBLE_C = -40.0
+    const val MAX_PLAUSIBLE_C = 70.0
+
+    /** Renvoie la température, ou null si la caméra n'a pas pu la mesurer. */
+    fun plausibleOrNull(celsius: Double?): Double? =
+        celsius?.takeIf { it in MIN_PLAUSIBLE_C..MAX_PLAUSIBLE_C }
+
     fun round1(valeur: Double): Double {
         if (!valeur.isFinite()) return valeur
         return round(valeur * 10.0) / 10.0
