@@ -1,6 +1,7 @@
 package com.nico.blink2temp
 
 import com.nico.blink2temp.sync.isRecentEnough
+import com.nico.blink2temp.sync.retainedSelection
 import com.nico.blink2temp.sync.selectedCameraNames
 import com.nico.blink2temp.sync.temperatureUnchanged
 import com.nico.blink2temp.sync.wakeAllowed
@@ -25,6 +26,15 @@ class SyncRulesTest {
             selectedCameraNames(setOf("Jardin", "Bureau"), setOf("Jardin", "Porte")),
         )
         assertEquals(emptySet<String>(), selectedCameraNames(emptySet(), setOf("Jardin")))
+    }
+
+    @Test
+    fun cameraMomentanementAbsenteResteSelectionnee() {
+        assertEquals(
+            setOf("Jardin", "Porte"),
+            retainedSelection(setOf("Porte"), setOf("Jardin", "Porte")),
+        )
+        assertEquals(setOf("Porte"), retainedSelection(setOf("Porte"), null))
     }
 
     @Test

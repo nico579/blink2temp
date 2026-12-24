@@ -58,6 +58,14 @@ class ModelsTest {
     }
 
     @Test
+    fun temperatureAberranteVideeSansMasquerLaCamera() {
+        val json = """{"cameras":[{"id":1,"name":"Jardin","type":"catalina","signals":{"temp":-98}}]}"""
+        val jardin = parseHomescreen(json).single()
+        assertNull(jardin.tempC)
+        assertEquals(-98.0, jardin.tempF!!, 0.0001)
+    }
+
+    @Test
     fun typeDeduitDuGroupe() {
         val mini = parseCamera(JSONObject("""{"id":1,"name":"Mini","signals":{"temp":70}}"""), "owls")
         assertEquals("owl", mini.type)

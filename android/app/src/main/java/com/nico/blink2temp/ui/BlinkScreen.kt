@@ -80,6 +80,7 @@ import com.nico.blink2temp.core.Temperature
 import com.nico.blink2temp.core.TemperatureUnit
 import com.nico.blink2temp.data.CameraStats
 import com.nico.blink2temp.data.Reading
+import com.nico.blink2temp.data.splitAtSilences
 import com.nico.blink2temp.update.UpdateState
 import java.time.Instant
 import java.time.ZoneId
@@ -386,6 +387,12 @@ private fun Dashboard(
         state.readings.groupBy { it.cameraName }
             .mapValues { (_, mesures) -> mesures.maxByOrNull { it.timestamp } }
     }
+    // Hors ligne, la dernière vraie mesure est plus ancienne que le dernier relevé.
+    val mesureParCamera = remember(state.readings) {
+        state.readings.filter { it.tempC != null }
+            .groupBy { it.cameraName }
+            .mapValues { (_, mesures) -> mesures.maxByOrNull { it.timestamp } }
+    }
     val couleurs = remember(state.selected) {
         state.selected.sorted()
             .mapIndexed { index, nom -> nom to CameraPalette[index % CameraPalette.size] }
@@ -434,7 +441,7 @@ private fun Dashboard(
 
             else -> items(camerasCochees.size, key = { camerasCochees[it].name }) { index ->
                 val camera = camerasCochees[index]
-                CameraCard(camera, latestParCamera[camera.name], state.unit)
+                CameraCard(camera, latestParCamera[camera.name], mesureParCamera[camera.name], state.unit)
             }
         }
 
@@ -461,7 +468,7 @@ private fun SyncBar(state: UiState, onRefresh: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     "${state.selected.size} caméra(s) sélectionnée(s) · " +
-                        "${state.readings.count { it.cameraName in state.selected }} mesure(s) en historique",
+                        "${state.readings.count { it.cameraName in state.selected && it.tempC != null }} mesure(s) en historique",
                     fontSize = 11.sp,
                     color = Muted,
                 )
@@ -591,7 +598,7 @@ private fun CameraSelectionCard(
 }
 
 @Composable
-private fun CameraCard(camera: CameraInfo, reading: Reading?, unit: TemperatureUnit) {
+private fun CameraCard(camera: CameraInfo, reading: Reading?, mesure: Reading?, unit: TemperatureUnit) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = CardColor),
@@ -611,7 +618,7 @@ private fun CameraCard(camera: CameraInfo, reading: Reading?, unit: TemperatureU
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                unit.format(reading?.tempC),
+                unit.format(mesure?.tempC),
                 fontSize = 36.sp,
                 fontWeight = FontWeight.Bold,
                 color = Sky,
@@ -639,10 +646,10 @@ private fun CameraCard(camera: CameraInfo, reading: Reading?, unit: TemperatureU
             }
 
             HorizontalDivider(color = Border, modifier = Modifier.padding(vertical = 10.dp))
-            if (reading != null) {
+            if (mesure != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Dernier relevé : ${formatTime(reading.timestamp)}", fontSize = 11.sp, color = Muted)
-                    Text("Date : ${formatDate(reading.timestamp)}", fontSize = 11.sp, color = Muted)
+                    Text("Mesure relevée à ${formatTime(mesure.timestamp)}", fontSize = 11.sp, color = Muted)
+                    Text("Date : ${formatDate(mesure.timestamp)}", fontSize = 11.sp, color = Muted)
                 }
             } else {
                 Text("Aucune mesure enregistrée pour cette caméra.", fontSize = 11.sp, color = Muted)
@@ -970,9 +977,11 @@ private fun TemperatureChart(
                 return@Canvas
             }
 
-            for (serie in series) {
-                val points = serie.points.mapNotNull { (horodatage, tempC) ->
-                    if (horodatage !in debut..fin) return@mapNotNull null
+            val segments = series.flatMap { serie ->
+                splitAtSilences(serie.points.filter { it.first in debut..fin }).map { serie to it }
+            }
+            for ((serie, segment) in segments) {
+                val points = segment.mapNotNull { (horodatage, tempC) ->
                     val valeur = unit.fromCelsius(tempC) ?: return@mapNotNull null
                     val x = gauche +
                         ((horodatage - debut).toFloat() / duree) * largeurTrace

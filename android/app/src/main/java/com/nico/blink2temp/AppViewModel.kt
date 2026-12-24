@@ -293,7 +293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 session = resultat.session,
                 cameras = resultat.cameras,
                 selected = resultat.selection,
-                selectionInitialised = true,
+                selectionInitialised = sessionStore.loadSelection() != null,
                 readings = resultat.readings,
                 lastSync = resultat.timestamp,
                 error = null,

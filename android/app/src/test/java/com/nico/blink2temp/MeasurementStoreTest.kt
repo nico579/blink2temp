@@ -2,6 +2,7 @@ package com.nico.blink2temp
 
 import com.nico.blink2temp.data.MeasurementStore
 import com.nico.blink2temp.data.Reading
+import com.nico.blink2temp.data.splitAtSilences
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +30,8 @@ class MeasurementStoreTest {
         timestamp: Long,
         nom: String = "Jardin",
         temperature: Double? = 18.0,
+        statut: String = "done",
+        signe: String? = "2026-01-01T10:00:00+00:00",
     ) = Reading(
         timestamp = timestamp,
         cameraName = nom,
@@ -41,8 +44,8 @@ class MeasurementStoreTest {
         batteryLevel = 3,
         wifi = 4,
         lfr = 1,
-        status = "done",
-        blinkUpdatedAt = "2026-01-01T10:00:00+00:00",
+        status = statut,
+        blinkUpdatedAt = signe,
     )
 
     @Test
@@ -124,6 +127,53 @@ class MeasurementStoreTest {
         assertEquals(20.0, jardin.avgC, 0.0001)
         assertEquals(30.0, jardin.maxC, 0.0001)
         assertEquals(1, stats.getValue("Portail").count)
+    }
+
+    @Test
+    fun ancienneValeurAberranteNeutraliseeALaLecture() {
+        val fichier = dossier.resolve("aberrant.json").toFile()
+        val maintenant = System.currentTimeMillis()
+        MeasurementStore(fichier).addAll(
+            listOf(lecture(maintenant, temperature = -72.2), lecture(maintenant + 1, temperature = 13.9)),
+        )
+
+        assertEquals(listOf(null, 13.9), MeasurementStore(fichier).load().map { it.tempC })
+        assertEquals(13.9, MeasurementStore(fichier).stats(0L).getValue("Jardin").minC, 0.0001)
+    }
+
+    @Test
+    fun temperatureRepeteeParUneCameraHorsLigneNeutralisee() {
+        val store = MeasurementStore(dossier.resolve("horsligne.json").toFile())
+        val debut = System.currentTimeMillis() - 10_000L
+        store.addAll(
+            listOf(
+                // Mesure de l'après-midi, reçue alors que la caméra vient de se taire : gardée.
+                lecture(debut, temperature = 29.4, statut = "offline", signe = "15:00"),
+                // Blink la répète la nuit : plus rien n'est mesuré.
+                lecture(debut + 1, temperature = 29.4, statut = "offline", signe = "15:00"),
+                // Une autre caméra ne perturbe pas la comparaison.
+                lecture(debut + 2, "Portail", 5.0, signe = "02:00"),
+                lecture(debut + 3, temperature = 29.4, statut = "offline", signe = "15:00"),
+                // En ligne, une valeur stable reste une mesure.
+                lecture(debut + 4, temperature = 9.4, signe = "08:00"),
+                lecture(debut + 5, temperature = 9.4, signe = "08:00"),
+            ),
+        )
+
+        assertEquals(listOf(29.4, null, 5.0, null, 9.4, 9.4), store.load().map { it.tempC })
+        assertEquals(3, store.stats(0L).getValue("Jardin").count)
+    }
+
+    @Test
+    fun courbeInterrompueApresUnLongSilence() {
+        val heure = 3_600_000L
+        val points = listOf(0L to 29.4, 6 * heure to 20.0, 13 * heure to 8.0, 14 * heure to 9.0)
+
+        assertEquals(
+            listOf(points.subList(0, 2), points.subList(2, 4)),
+            splitAtSilences(points),
+        )
+        assertTrue(splitAtSilences(emptyList()).isEmpty())
     }
 
     @Test

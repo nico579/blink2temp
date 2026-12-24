@@ -18,6 +18,18 @@ class TemperatureTest {
     }
 
     @Test
+    fun valeursAberrantesExclues() {
+        // -98 °F : valeur réellement publiée par une caméra au changement de piles.
+        assertNull(Temperature.plausibleOrNull(Temperature.fahrenheitToCelsius(-98.0)))
+        assertNull(Temperature.plausibleOrNull(70.1))
+        assertNull(Temperature.plausibleOrNull(Double.NaN))
+        assertNull(Temperature.plausibleOrNull(null))
+        // Boîtier en plein soleil et grand froid : de vraies mesures.
+        assertEquals(40.6, Temperature.plausibleOrNull(40.6)!!, 0.0001)
+        assertEquals(-25.0, Temperature.plausibleOrNull(-25.0)!!, 0.0001)
+    }
+
+    @Test
     fun unitesSelonRegion() {
         assertEquals(TemperatureUnit.FAHRENHEIT, Temperature.unitForRegion("US"))
         assertEquals(TemperatureUnit.FAHRENHEIT, Temperature.unitForRegion("us"))

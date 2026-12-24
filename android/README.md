@@ -4,7 +4,8 @@ Application Android native de relevé des températures Blink, construite avec
 Kotlin et Jetpack Compose (même pile que le projet `gpx2elev` : Gradle 8.7,
 AGP 8.5.2, Kotlin 1.9.24, compileSdk 34, minSdk 26).
 
-Version : **0.1.4** (`VERSION`), `versionCode` 5.
+Version : celle du fichier [`VERSION`](VERSION), commune avec le programme
+d'ordinateur.
 
 ## Fonctionnalités
 
@@ -17,6 +18,10 @@ Version : **0.1.4** (`VERSION`), `versionCode` 5.
   d'accueil sont listées avec une case à cocher. Seules les caméras cochées
   sont relevées, enregistrées et affichées. La sélection est persistée et
   « Tout / Rien » permet de la modifier rapidement.
+- **Valeurs aberrantes écartées** : hors de la plage -40 °C à 70 °C, ou répétées
+  par Blink pendant que la caméra est hors ligne, les températures n'entrent ni
+  dans la courbe ni dans les statistiques, et la courbe s'interrompt après six
+  heures sans mesure. La carte garde la dernière vraie mesure, avec son heure.
 - **Caméras sans température masquées** : seules les caméras qui remontent une
   température sont listées, relevées et enregistrées.
 - **Relevé passif** : lecture de `GET /api/v3/accounts/{id}/homescreen`, sans
@@ -129,7 +134,7 @@ Créer une version :
 
 ```powershell
 # Mettre VERSION et versionCode à jour, puis :
-git tag v0.1.4
+git tag -a vX.Y.Z -m "Blink2Temp X.Y.Z"
 git push origin main --tags
 ```
 

@@ -33,7 +33,9 @@ def charger_config() -> dict[str, Any]:
         return dict(DEFAUTS)
 
     try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        # utf-8-sig : PowerShell et certains éditeurs ajoutent une marque d'ordre
+        # des octets en tête de fichier, que json refuse.
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             return dict(DEFAUTS)
         # Compléter avec les valeurs par défaut pour les clés manquantes
@@ -46,7 +48,7 @@ def charger_config() -> dict[str, Any]:
         except (ValueError, TypeError):
             config["frequence_minutes"] = 60
         return config
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError : JSON invalide ou encodage inattendu
         return dict(DEFAUTS)
 
 

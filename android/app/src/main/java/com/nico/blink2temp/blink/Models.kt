@@ -36,6 +36,9 @@ data class CameraInfo(
 /**
  * Extrait les caméras de la réponse `/homescreen` (caméras, Minis et
  * sonnettes) qui remontent une température. Les doublons de nom sont ignorés.
+ *
+ * Une température aberrante ne masque pas la caméra : `tempF` garde la valeur
+ * brute et prouve qu'elle a un capteur, `tempC` est vide jusqu'à la suivante.
  */
 fun parseHomescreen(body: String): List<CameraInfo> {
     val racine = JSONObject(body)
@@ -47,7 +50,7 @@ fun parseHomescreen(body: String): List<CameraInfo> {
             val camera = parseCamera(objet, groupe)
             if (
                 camera.name.isNotBlank() &&
-                camera.tempC != null &&
+                camera.tempF != null &&
                 !resultat.containsKey(camera.name)
             ) {
                 resultat[camera.name] = camera
@@ -87,7 +90,7 @@ fun parseCamera(objet: JSONObject, groupe: String = "cameras"): CameraInfo {
         type = type,
         model = modele,
         outdoor = CameraCatalog.isOutdoor(type, nom),
-        tempC = Temperature.fahrenheitToCelsius(tempF),
+        tempC = Temperature.plausibleOrNull(Temperature.fahrenheitToCelsius(tempF)),
         tempF = tempF,
         battery = objet.optString("battery").trim(),
         batteryLevel = signaux?.optIntOrNull("battery"),
